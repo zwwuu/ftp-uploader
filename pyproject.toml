@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fileflow-agent"
+version = "2.18.0"
+requires-python = ">=3.15"
+dependencies = [
+    "sqlalchemy>=2.1.9",
+    "paramiko>=5.1.0",
+    "selenium>=4.54.0",
+    "playwright>=1.65.2",
+    "smbprotocol>=1.17.0",
+    "pytest>=9.2.0",
+    "PyInstaller>=6.22.3"
+]
+
+[project.scripts]
+fileflow-agent = "fileflow_agent.adapters.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py315"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "RUF", "BLE", "S110"]

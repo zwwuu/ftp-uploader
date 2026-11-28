@@ -1,0 +1,54 @@
+{
+  "job": "ftp-inbox",
+  "ledger_db": "sqlite:///./agent.db",
+  "source": {
+    "files": [
+      {
+        "directory": "/home/dietpi/inbox/{client}",
+        "name": "Test1-{client}.csv"
+      },
+      {
+        "directory": "/home/dietpi/inbox/{client}",
+        "name": "Test2-{client}.csv"
+      },
+      {
+        "directory": "/home/dietpi/inbox/{client}",
+        "name": "Test3-{client}.csv"
+      },
+      {
+        "directory": "/home/dietpi/inbox/{client}",
+        "name": "Test4-{client}.csv",
+        "optional": true
+      }
+    ],
+    "transport": "ftp",
+    "host": "192.168.1.110",
+    "port": 21,
+    "username": "dietpi",
+    "password": "a"
+  },
+  "staging_dir": {
+    "transport": "local",
+    "directory": "/var/lib/fileflow-agent/staging"
+  },
+  "destination": {
+    "transport": "ftp",
+    "host": "192.168.1.110",
+    "port": 21,
+    "username": "dietpi",
+    "password": "a",
+    "directory": "/home/dietpi/outbox/{client}"
+  },
+  "notify": {
+    "from": "agent@example.com",
+    "password": "a",
+    "smtp_host": "smtp.example.com",
+    "smtp_port": 587,
+    "to": [
+      "ops@example.com"
+    ],
+    "cc": [
+      "cc@example.com"
+    ]
+  }
+}
