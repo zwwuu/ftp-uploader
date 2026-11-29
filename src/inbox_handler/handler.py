@@ -6,15 +6,6 @@ from common.sysinfo import all_info
 
 from .meta import APP_NAME, VERSION
 
-DEFAULT_CONFIG = {
-    "subject": "Daily report",
-    "recipients": ["ops@example.com"],
-    "greeting": "Hello",
-}
-
-FALLBACK_TEMPLATE = "$greeting,\n\n$app report for $date.\n"
-
-
 class InboxHandler(SimpleApp):
     APP_NAME = APP_NAME
     VERSION = VERSION
