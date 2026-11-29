@@ -27,9 +27,9 @@
     "username": "dietpi",
     "password": "a"
   },
-  "staging_dir": {
+  "staging": {
     "transport": "local",
-    "directory": "/var/lib/fileflow-agent/staging"
+    "directory": "./staging"
   },
   "destination": {
     "transport": "ftp",
