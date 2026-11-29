@@ -78,7 +78,6 @@ import re
 
 from playwright.sync_api import sync_playwright
 
-from common.config import env_secret
 
 ACTION_TYPES = ("goto", "fill", "click", "wait", "wait_for", "download")
 _LEAF_KEYS = ("css", "text", "role", "label", "placeholder", "testid", "xpath")
