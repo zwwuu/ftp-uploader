@@ -26,11 +26,6 @@ def retry(max_attempts=3, delay=1.0, backoff=2.0, exceptions=(Exception,)):
     return decorator
 
 
-def now_iso():
-    """Current UTC time as an ISO-8601 string."""
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
-
-
 def exe_dir():
     """Dir holding the exe when frozen, else the current working dir."""
     is_frozen = getattr(sys, "frozen", False)

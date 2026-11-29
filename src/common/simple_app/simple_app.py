@@ -1,9 +1,10 @@
 import argparse
+from abc import ABC, abstractmethod
 
 from common.logging import log, setup_logging
 
 
-class SimpleApp:
+class SimpleApp(ABC):
     # -- identity: declared by each app's subclass (required) --
     APP_NAME = None
     VERSION = None
@@ -11,20 +12,13 @@ class SimpleApp:
     # -- components: filled by the framework --
     LOGGER = None
 
-    # -- components: filled by the app itself --
-    MAILER = None
-
-    def __init__(self, anchor, argv=None):
+    def __init__(self, argv=None):
         """
-        Args:
-            anchor: __file__ of the app's entry module — the directory
-                data files live next to from source.
-            argv: CLI args (None = sys.argv).
+        argv: CLI args (None = sys.argv).
         """
         if not self.APP_NAME:
-            raise TypeError(
-                f"{type(self).__name__} must set APP_NAME"
-            )
+            raise TypeError(f"{type(self).__name__} must set APP_NAME")
+
         if not self.VERSION:
             raise TypeError(f"{type(self).__name__} must set VERSION")
 
@@ -35,7 +29,7 @@ class SimpleApp:
 
         setup_logging()
         self.LOGGER = log
-
+        
     # -- customization points: override in the subclass --
     def extra_args(self, parser):
         """Add app-specific CLI flags. Default: none."""
@@ -44,30 +38,30 @@ class SimpleApp:
     def setup(self):
         """Optional hook: runs after bootstrap, before run()."""
 
+    @abstractmethod
     def run(self):
-        """The app's logic. self.args/self.CONFIG/self.LOGGER/self.ROUTER
-        are ready. Subclasses must implement this."""
-        raise NotImplementedError(f"{type(self).__name__} must implement run()")
+        """The app's logic. Subclasses must implement this."""
 
     def teardown(self):
         """Optional hook: always runs after run(), even on error."""
 
     @classmethod
-    def main(cls, anchor, argv=None):
+    def main(cls, argv=None):
         """Entry point: bootstrap, then setup() -> run() -> teardown().
 
-        Returns the exit code: run()'s return value
+        Returns the exit code: run()'s return value, 0 when run() returns None, 130 on Ctrl-C, 1 on unhandled error
         """
-        app = cls(anchor=anchor, argv=argv)
+        app = cls(argv=argv)
         try:
             app.setup()
-            return app.run()
+            exit_code = app.run()
+            return 0 if exit_code is None else exit_code
         except KeyboardInterrupt:
             app.LOGGER.warning("interrupted by user")
-            return
+            return 130
         except Exception:
             app.LOGGER.exception("unhandled error")
-            return
+            return 1
         finally:
             try:
                 app.teardown()

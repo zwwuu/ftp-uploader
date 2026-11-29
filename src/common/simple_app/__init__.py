@@ -1,5 +1,3 @@
-"""Bootstrap template for linear apps: AppConfig + Router."""
+from .simple_app import SimpleApp
 
-from .app_config import AppConfig, Router
-
-__all__ = ["AppConfig", "Router"]
+__all__ = ["SimpleApp"]
