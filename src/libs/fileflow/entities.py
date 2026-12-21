@@ -1,8 +1,9 @@
 import json
+from datetime import datetime
 from enum import StrEnum
 
 from sqlalchemy import Enum as SAEnum
-from sqlalchemy import Integer, String, Text, func
+from sqlalchemy import Integer, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -33,8 +34,15 @@ class Task(Base):
     job: Mapped[str] = mapped_column(String, nullable=False)
     status: Mapped[Status] = mapped_column(SAEnum(Status, native_enum=False, validate_strings=True), nullable=False)
     detail: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
-    created_at: Mapped[str] = mapped_column(String, nullable=False, server_default=func.now())
-    updated_at: Mapped[str] = mapped_column(String, nullable=False, server_default=func.now(), onupdate=func.now())
+    created_at: Mapped[str] = mapped_column(
+        String, nullable=False, default=lambda: datetime.now().astimezone().isoformat()
+    )
+    updated_at: Mapped[str] = mapped_column(
+        String,
+        nullable=False,
+        default=lambda: datetime.now().astimezone().isoformat(),
+        onupdate=lambda: datetime.now().astimezone().isoformat(),
+    )
 
     def to_dict(self) -> dict:
         try:

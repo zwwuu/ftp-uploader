@@ -33,6 +33,7 @@ class AgentApp(SimpleApp):
             port=self.source_config.port,
             username=self.source_config.username,
             password=self.source_config.password,
+            key_filename=self.source_config.key_filename,
         )
         self.destination_transport = build_transport(
             self.destination_config.transport,
@@ -40,6 +41,7 @@ class AgentApp(SimpleApp):
             port=self.destination_config.port,
             username=self.destination_config.username,
             password=self.destination_config.password,
+            key_filename=self.destination_config.key_filename,
         )
         self.LOGGER.info(f"App config loaded: job={self.app_config.job}: {self.app_config.to_dict()}")
 
@@ -58,6 +60,8 @@ class AgentApp(SimpleApp):
         generator = self.source_config.generator
         if not generator:
             return
+        if self.source_config.transport != TransportKind.LOCAL:
+            raise ValueError("Generator can only run when source transport is 'local'")
         gen_path = Path(generator)
         if not gen_path.is_absolute():
             candidate = exe_dir() / gen_path
@@ -82,18 +86,19 @@ class AgentApp(SimpleApp):
         seen: set[str] = set()
         with self.source_transport as source_transport:
             if self.source_config.generator and (
-                any(not f.optional and source_transport.size(f.resolved_path) is None for f in self.source_config.files)
+                any(not f.optional and not source_transport.exists(f.resolved_path) for f in self.source_config.files)
                 or any(
                     not d.optional and not source_transport.is_dir(d.resolved_path)
                     for d in self.source_config.directories
                 )
             ):
                 self._run_generator()
+                if self.source_config.download_manifest:
+                    self._generate_source_manifests()
 
             for file_cfg in self.source_config.files:
                 remote_path = file_cfg.resolved_path
-                remote_size = source_transport.size(remote_path)
-                if remote_size is None:
+                if not source_transport.exists(remote_path):
                     if file_cfg.optional:
                         self.LOGGER.info(f"Skipping missing optional source file: '{remote_path}'")
                         continue
@@ -106,9 +111,10 @@ class AgentApp(SimpleApp):
                     )
                 seen.add(remote_path.name)
                 local_path = task_staging_dir / remote_path.name
-                self.LOGGER.info(f"Downloading '{remote_path}' ({remote_size} bytes) to '{local_path}'")
+                self.LOGGER.info(f"Downloading '{remote_path}' to '{local_path}'")
                 source_transport.download(remote_path, local_path)
-                if local_path.stat().st_size != remote_size:
+                remote_size = source_transport.size(remote_path)
+                if remote_size is not None and local_path.stat().st_size != remote_size:
                     raise ValueError(
                         f"Downloaded size mismatch for {local_path.name}: "
                         f"source={remote_size}, staged={local_path.stat().st_size}"
@@ -137,22 +143,91 @@ class AgentApp(SimpleApp):
                         if self.source_config.transport == TransportKind.LOCAL
                         else f"{str(remote_dir).replace('\\', '/')}/{rel}"
                     )
-                    remote_size = source_transport.size(remote_path)
-                    if remote_size is None:
+                    if not source_transport.exists(remote_path):
                         # Listed a moment ago, gone now: skip it.
                         self.LOGGER.info(f"Skipping source file that vanished: '{remote_path}'")
                         continue
                     local_path = task_staging_dir / dirname / rel
-                    self.LOGGER.info(f"Downloading '{remote_path}' ({remote_size} bytes) to '{local_path}'")
+                    self.LOGGER.info(f"Downloading '{remote_path}' to '{local_path}'")
                     source_transport.download(remote_path, local_path)
-                    if local_path.stat().st_size != remote_size:
+                    remote_size = source_transport.size(remote_path)
+                    if remote_size is not None and local_path.stat().st_size != remote_size:
                         raise ValueError(
                             f"Downloaded size mismatch for {dirname}/{rel}: "
                             f"source={remote_size}, staged={local_path.stat().st_size}"
                         )
                     file_count += 1
 
+            if self.source_config.download_manifest and file_count > 0:
+                self._download_and_verify_source_manifests(source_transport, task_staging_dir)
+
         return file_count
+
+    def _download_and_verify_source_manifests(self, source_transport, task_staging_dir: Path) -> None:
+        """Download source *.manifest.json files and verify staged payload against them."""
+        source_dirs: list[Path] = []
+        seen_dirs: set[str] = set()
+        for entry in [*self.source_config.files, *self.source_config.directories]:
+            parent = entry.resolved_path.parent
+            key = str(parent)
+            if key not in seen_dirs:
+                seen_dirs.add(key)
+                source_dirs.append(parent)
+
+        manifests_found = 0
+        for source_dir in source_dirs:
+            relpaths = source_transport.list_tree(source_dir)
+            for rel in relpaths:
+                if "/" in rel or not rel.endswith(".manifest.json"):
+                    continue
+                remote_path = (
+                    source_dir / rel
+                    if self.source_config.transport == TransportKind.LOCAL
+                    else f"{str(source_dir).replace('\\', '/').rstrip('/')}/{rel}"
+                )
+                local_path = task_staging_dir / rel
+                self.LOGGER.info(f"Downloading source manifest '{remote_path}' to '{local_path}'")
+                source_transport.download(remote_path, local_path)
+                remote_size = source_transport.size(remote_path)
+                if remote_size is not None and local_path.stat().st_size != remote_size:
+                    raise ValueError(
+                        f"Downloaded size mismatch for {rel}: source={remote_size}, staged={local_path.stat().st_size}"
+                    )
+                manifest = Manifest.from_file(local_path)
+                problems = manifest.verify(task_staging_dir)
+                if problems:
+                    raise ValueError(f"Source manifest verification failed for {rel}: {'; '.join(problems)}")
+                manifests_found += 1
+
+        if manifests_found == 0:
+            raise FileNotFoundError("Required source manifest (*.manifest.json) not found")
+
+    def _generate_source_manifests(self) -> None:
+        """Generate *.manifest.json in place for locally generated source entries."""
+        entries_by_dir: dict[Path, list[ManifestEntry]] = {}
+        for file_cfg in self.source_config.files:
+            path = Path(file_cfg.resolved_path)
+            if path.is_file():
+                entries_by_dir.setdefault(path.parent, []).append(ManifestEntry.from_file(path))
+        for dir_cfg in self.source_config.directories:
+            path = Path(dir_cfg.resolved_path)
+            if path.is_dir():
+                entries_by_dir.setdefault(path.parent, []).append(ManifestEntry.from_dir(path))
+
+        for source_dir, entries in entries_by_dir.items():
+            entries.sort(key=lambda e: e.name)
+            manifest = self._build_manifest(self.app_config.job, entries)
+            manifest.write(source_dir)
+            self.LOGGER.info(f"Generated source manifest in place at '{source_dir / f'{manifest.task_id}.manifest.json'}'")
+
+    @staticmethod
+    def _build_manifest(job: str, entries: list[ManifestEntry]) -> Manifest:
+        fingerprint = "|".join(f"{f.kind}:{f.name}:{f.sha256}" for f in entries)
+        task_id = hashlib.sha256(f"{job}|{fingerprint}".encode()).hexdigest()
+        manifest = Manifest(version=MANIFEST_VERSION, task_id=task_id, job=job)
+        for entry in entries:
+            manifest.add_entry(entry)
+        return manifest
 
     def _write_manifest(self, job: str, task_staging_dir: Path) -> Manifest:
         """Build and write the manifest from the processed staging directory.
@@ -186,15 +261,9 @@ class AgentApp(SimpleApp):
                 elif path.is_file():
                     entries.append(ManifestEntry.from_file(path))
 
-        fingerprint = "|".join(f"{f.kind}:{f.name}:{f.sha256}" for f in entries)
-        task_id = hashlib.sha256(f"{job}|{fingerprint}".encode()).hexdigest()
-
-        manifest = Manifest(version=MANIFEST_VERSION, task_id=task_id, job=job)
-        for entry in entries:
-            manifest.add_entry(entry)
-
+        manifest = self._build_manifest(job, entries)
         manifest.write(task_staging_dir)
-        self.LOGGER.info(f"Manifest written for '{job}#{task_id}' ({len(manifest.entries)} entries)")
+        self.LOGGER.info(f"Manifest written for '{job}#{manifest.task_id}' ({len(manifest.entries)} entries)")
         return manifest
 
     def _upload_to_destination(self, task_staging_dir: Path, manifest: Manifest) -> None:
@@ -223,6 +292,24 @@ class AgentApp(SimpleApp):
                 if uploaded_size is not None and uploaded_size != expected_size:
                     raise ValueError(
                         f"Destination size mismatch for {dest_path}: expected {expected_size}, got {uploaded_size}"
+                    )
+
+            if cfg.upload_manifest:
+                manifest_name = f"{manifest.task_id}.manifest.json"
+                manifest_file = task_staging_dir / manifest_name
+                if cfg.transport == TransportKind.LOCAL:
+                    manifest_dest = str(cfg.resolved_path / manifest_name)
+                else:
+                    base = str(cfg.resolved_path).replace("\\", "/")
+                    manifest_dest = (PurePosixPath(base) / manifest_name).as_posix()
+                expected_size = manifest_file.stat().st_size
+                self.LOGGER.info(f"Uploading manifest '{manifest_file}' to '{manifest_dest}'")
+                dest_transport.upload(manifest_file, manifest_dest)
+                uploaded_size = dest_transport.size(manifest_dest)
+                if uploaded_size is not None and uploaded_size != expected_size:
+                    raise ValueError(
+                        f"Destination manifest size mismatch for {manifest_dest}: "
+                        f"expected {expected_size}, got {uploaded_size}"
                     )
 
     # ── Lifecycle ─────────────────────────────────────────────────────────
@@ -254,7 +341,15 @@ class AgentApp(SimpleApp):
                 shutil.rmtree(scratch_dir, ignore_errors=True)
                 return 0
 
-            manifest = self._write_manifest(job, scratch_dir)
+            if self.source_config.download_manifest:
+                existing_manifests = sorted(scratch_dir.glob("*.manifest.json"))
+                if len(existing_manifests) != 1:
+                    raise ValueError(
+                        f"Expected 1 downloaded manifest in staging, found {len(existing_manifests)}"
+                    )
+                manifest = Manifest.from_file(existing_manifests[0])
+            else:
+                manifest = self._write_manifest(job, scratch_dir)
             task_id = manifest.task_id
 
             # The claim dedups identical work: the id is the content,
@@ -273,10 +368,7 @@ class AgentApp(SimpleApp):
                 self.LOGGER.info(f"Claimed Task: '{job}#{task_id}'")
 
             self.ledger.set_status(task_id=task_id, status=Status.PROCESSING)
-            manifests_dir = self.staging_config.resolved_path / "manifests"
-            manifests_dir.mkdir(parents=True, exist_ok=True)
-            manifest_path = manifests_dir / f"{task_id}.manifest.json"
-            shutil.copy2(scratch_dir / f"{task_id}.manifest.json", manifest_path)
+            manifest_path = scratch_dir / f"{task_id}.manifest.json"
             self.ledger.set_status(
                 task_id=task_id,
                 status=Status.STAGED,
@@ -293,7 +385,6 @@ class AgentApp(SimpleApp):
             self.ledger.set_status(
                 task_id=task_id, status=Status.SUCCESS, destination=str(self.destination_config.resolved_path)
             )
-            shutil.rmtree(scratch_dir, ignore_errors=True)
             self.LOGGER.info(f"Completed Task: '{job}#{task_id}'")
             return 0
 

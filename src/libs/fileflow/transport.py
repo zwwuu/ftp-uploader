@@ -9,23 +9,14 @@ from __future__ import annotations
 
 import errno
 import ftplib
-import hashlib
-import logging
-import os
 import shutil
 import stat
 from abc import ABC, abstractmethod
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Self
+from typing import Self
 
-from libs.logging import log
-
-if TYPE_CHECKING:
-    import paramiko
-
-PART_SUFFIX = ".part"
-
+import paramiko
 
 class TransportKind(StrEnum):
     """The kind of a transport. A str subclass, so a member compares
@@ -62,17 +53,17 @@ class Transport(ABC):
     def size(self, path: str | Path) -> int | None:
         """Return file size in bytes, or None if the file does not exist."""
 
+    @abstractmethod
     def exists(self, path: str | Path) -> bool:
         """Return True if the remote/local file exists."""
-        return self.size(path) is not None
 
     @abstractmethod
     def download(self, remote_path: str | Path, local_path: Path) -> Path:
-        """Download remote_path to local_path atomically via a .part file."""
+        """Download remote_path directly to local_path."""
 
     @abstractmethod
     def upload(self, local_path: Path, remote_path: str | Path) -> None:
-        """Upload local_path to remote_path atomically via a .part file."""
+        """Upload local_path directly to remote_path."""
 
     @abstractmethod
     def list_tree(self, path: str | Path) -> list[str]:
@@ -93,6 +84,9 @@ class LocalTransport(Transport):
     def close(self) -> None:
         return None
 
+    def exists(self, path: str | Path) -> bool:
+        return Path(path).is_file()
+
     def size(self, path: str | Path) -> int | None:
         p = Path(path)
         if not p.is_file():
@@ -104,13 +98,8 @@ class LocalTransport(Transport):
         if not src.is_file():
             raise FileNotFoundError(f"Source file not found: {src}")
         local_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = local_path.with_name(local_path.name + PART_SUFFIX)
-        try:
-            shutil.copy2(src, tmp)
-            tmp.replace(local_path)
-        except Exception:
-            tmp.unlink(missing_ok=True)
-            raise
+        if src.resolve() != local_path.resolve():
+            shutil.copy2(src, local_path)
         return local_path
 
     def upload(self, local_path: Path, remote_path: str | Path) -> None:
@@ -118,13 +107,8 @@ class LocalTransport(Transport):
             raise FileNotFoundError(f"Local file not found: {local_path}")
         dst = Path(remote_path)
         dst.parent.mkdir(parents=True, exist_ok=True)
-        tmp = dst.with_name(dst.name + PART_SUFFIX)
-        try:
-            shutil.copy2(local_path, tmp)
-            tmp.replace(dst)
-        except Exception:
-            tmp.unlink(missing_ok=True)
-            raise
+        if local_path.resolve() != dst.resolve():
+            shutil.copy2(local_path, dst)
 
     def list_tree(self, path: str | Path) -> list[str]:
         base = Path(path)
@@ -192,6 +176,21 @@ class FTPTransport(Transport):
             finally:
                 self._ftp = None
 
+    def exists(self, path: str | Path) -> bool:
+        ftp = self._connect()
+        posix = _to_posix(path)
+        parsed = PurePosixPath(posix)
+        parent = parsed.parent.as_posix() or "."
+        name = parsed.name
+        if not name:
+            return False
+        try:
+            names = ftp.nlst(parent)
+        except (ftplib.error_perm, ftplib.error_temp):
+            return False
+        base_names = {item.rstrip("/").rsplit("/", 1)[-1] for item in names}
+        return name in base_names and not self.is_dir(posix)
+
     def size(self, path: str | Path) -> int | None:
         ftp = self._connect()
         posix = _to_posix(path)
@@ -205,14 +204,8 @@ class FTPTransport(Transport):
         ftp = self._connect()
         posix = _to_posix(remote_path)
         local_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = local_path.with_name(local_path.name + PART_SUFFIX)
-        try:
-            with open(tmp, "wb") as f:
-                ftp.retrbinary(f"RETR {posix}", f.write)
-            tmp.replace(local_path)
-        except Exception:
-            tmp.unlink(missing_ok=True)
-            raise
+        with open(local_path, "wb") as f:
+            ftp.retrbinary(f"RETR {posix}", f.write)
         return local_path
 
     def upload(self, local_path: Path, remote_path: str | Path) -> None:
@@ -221,17 +214,8 @@ class FTPTransport(Transport):
         ftp = self._connect()
         posix = _to_posix(remote_path)
         self._makedirs(PurePosixPath(posix).parent)
-        tmp_remote = f"{posix}{PART_SUFFIX}"
-        try:
-            with open(local_path, "rb") as f:
-                ftp.storbinary(f"STOR {tmp_remote}", f)
-            ftp.rename(tmp_remote, posix)
-        except Exception:
-            try:
-                ftp.delete(tmp_remote)
-            except ftplib.all_errors:
-                pass
-            raise
+        with open(local_path, "rb") as f:
+            ftp.storbinary(f"STOR {posix}", f)
 
     def list_tree(self, path: str | Path) -> list[str]:
         found: list[str] = []
@@ -298,12 +282,14 @@ class SFTPTransport(Transport):
         port: int = 22,
         username: str | None = None,
         password: str | None = None,
+        key_filename: str | None = None,
         timeout: float = 30.0,
     ):
         self.host = host
         self.port = port
         self.username = username
         self.password = password
+        self.key_filename = key_filename
         self.timeout = timeout
         self._ssh: paramiko.SSHClient | None = None
         self._sftp: paramiko.SFTPClient | None = None
@@ -319,6 +305,7 @@ class SFTPTransport(Transport):
                 port=self.port,
                 username=self.username,
                 password=self.password,
+                key_filename=self.key_filename,
                 timeout=self.timeout,
             )
             self._ssh = ssh
@@ -349,17 +336,29 @@ class SFTPTransport(Transport):
         if self._sftp is not None:
             try:
                 self._sftp.close()
-            except Exception as e:  # noqa: BLE001 -- close() must never raise
-                log.warning("error closing SFTP client: %s", e)
+            except Exception:  # noqa: BLE001, S110 -- close() must never raise
+                pass
             finally:
                 self._sftp = None
         if self._ssh is not None:
             try:
                 self._ssh.close()
-            except Exception as e:  # noqa: BLE001 -- close() must never raise
-                log.warning("error closing SSH connection: %s", e)
+            except Exception:  # noqa: BLE001, S110 -- close() must never raise
+                pass
             finally:
                 self._ssh = None
+
+    def exists(self, path: str | Path) -> bool:
+        sftp = self._connect()
+        posix = _to_posix(path)
+        try:
+            return stat.S_ISREG(sftp.stat(posix).st_mode or 0)
+        except FileNotFoundError:
+            return False
+        except OSError as e:
+            if e.errno == errno.ENOENT:
+                return False
+            raise
 
     def size(self, path: str | Path) -> int | None:
         sftp = self._connect()
@@ -377,13 +376,7 @@ class SFTPTransport(Transport):
         sftp = self._connect()
         posix = _to_posix(remote_path)
         local_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = local_path.with_name(local_path.name + PART_SUFFIX)
-        try:
-            sftp.get(posix, str(tmp))
-            tmp.replace(local_path)
-        except Exception:
-            tmp.unlink(missing_ok=True)
-            raise
+        sftp.get(posix, str(local_path))
         return local_path
 
     def upload(self, local_path: Path, remote_path: str | Path) -> None:
@@ -392,16 +385,7 @@ class SFTPTransport(Transport):
         sftp = self._connect()
         posix = _to_posix(remote_path)
         self._makedirs(PurePosixPath(posix).parent)
-        tmp_remote = f"{posix}{PART_SUFFIX}"
-        try:
-            sftp.put(str(local_path), tmp_remote)
-            sftp.posix_rename(tmp_remote, posix)
-        except Exception:
-            try:
-                sftp.remove(tmp_remote)
-            except OSError:
-                pass
-            raise
+        sftp.put(str(local_path), posix)
 
     def list_tree(self, path: str | Path) -> list[str]:
         found: list[str] = []
@@ -432,7 +416,7 @@ class SFTPTransport(Transport):
         sftp = self._connect()
         posix = _to_posix(path)
         try:
-            return stat.S_ISDIR(sftp.stat(posix).st_mode)
+            return stat.S_ISDIR(sftp.stat(posix).st_mode or 0)
         except FileNotFoundError:
             return False
         except OSError as e:
@@ -447,6 +431,7 @@ def build_transport(
     port: int | None = None,
     username: str | None = None,
     password: str | None = None,
+    key_filename: str | None = None,
 ) -> Transport:
     """Instantiate the appropriate Transport for a SourceConfig or DestinationConfig."""
     # Normalize a plain string to the member, so a typo is a
@@ -479,14 +464,15 @@ def build_transport(
             raise ValueError("SFTP transport requires 'port'")
         if not username:
             raise ValueError("SFTP transport requires 'username'")
-        if not password:
-            raise ValueError("SFTP transport requires 'password'")
+        if not password and not key_filename:
+            raise ValueError("SFTP transport requires 'password' or 'key_filename'")
 
         return SFTPTransport(
             host=host,
             port=port,
             username=username,
             password=password,
+            key_filename=key_filename,
         )
 
     raise ValueError(f"Unsupported transport: {transport}")

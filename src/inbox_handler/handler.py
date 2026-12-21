@@ -1,24 +1,16 @@
-import json
-from pathlib import Path
-from common.simple_app import SimpleApp
-from common.utils import exe_dir
-from common.sysinfo import all_info
+from libs.fileflow.agent_app import AgentApp
+from libs.fileflow.context import Context
 
 from .meta import APP_NAME, VERSION
 
-class InboxHandler(SimpleApp):
+
+class InboxHandler(AgentApp):
     APP_NAME = APP_NAME
     VERSION = VERSION
+    CONFIG_PATH = "./agent.json"
 
     def extra_args(self, parser):
-        parser.add_argument("--config-dir", default=None, help="directory holding config.json (override)")
+        parser.add_argument("--client", default=None, help="client name for {client} placeholders")
 
-    def setup(self):
-        config_file = Path(exe_dir()) / "agent.json"
-        with open(config_file, 'r') as config:
-            self.CONFIG = json.load(config)
-       
-    def run(self):       
-        self.LOGGER.info(all_info())
-        self.LOGGER.info("done")
-        return 0
+    def init_context(self) -> Context:
+        return Context("ftp")

@@ -4,32 +4,28 @@
   "source": {
     "files": [
       {
-        "directory": "/home/dietpi/inbox/{client}",
-        "name": "Test1-{client}.csv"
+        "path": "/home/dietpi/inbox/{client}/Test1-{client}.csv"
       },
       {
-        "directory": "/home/dietpi/inbox/{client}",
-        "name": "Test2-{client}.csv"
+        "path": "/home/dietpi/inbox/{client}/Test2-{client}.csv"
       },
       {
-        "directory": "/home/dietpi/inbox/{client}",
-        "name": "Test3-{client}.csv"
+        "path": "/home/dietpi/inbox/{client}/Test3-{client}.csv"
       },
       {
-        "directory": "/home/dietpi/inbox/{client}",
-        "name": "Test4-{client}.csv",
+        "path": "/home/dietpi/inbox/{client}/Test4-{client}.csv",
         "optional": true
       }
     ],
-    "transport": "ftp",
+    "transport": "sftp",
     "host": "192.168.1.110",
-    "port": 21,
+    "port": 22,
     "username": "dietpi",
     "password": "a"
   },
-  "staging_dir": {
+  "staging": {
     "transport": "local",
-    "directory": "/var/lib/fileflow-agent/staging"
+    "directory": "./staging"
   },
   "destination": {
     "transport": "ftp",
@@ -37,7 +33,7 @@
     "port": 21,
     "username": "dietpi",
     "password": "a",
-    "directory": "/home/dietpi/outbox/{client}"
+    "directory": "/outbox/{client}"
   },
   "notify": {
     "from": "agent@example.com",
